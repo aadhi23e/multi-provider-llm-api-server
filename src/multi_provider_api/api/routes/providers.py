@@ -1,4 +1,8 @@
+import logging
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from google.genai import errors
 
 from multi_provider_api.api.dependencies import get_provider_registry
 from multi_provider_api.api.schemas.provider import (
@@ -7,9 +11,11 @@ from multi_provider_api.api.schemas.provider import (
     ProviderInfo,
 )
 from multi_provider_api.providers import (
-    ProviderRegistry,
     ProviderNotFoundError,
+    ProviderRegistry,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -35,15 +41,31 @@ async def provider_health(
 
     for name in registry.list_providers():
         provider = registry.get(name)
-        health = await provider.health_check()
 
-        results.append(
-            ProviderHealthResponse(
-                provider=health.provider,
-                available=health.available,
-                message=health.message,
+        try:
+            health = await provider.health_check()
+
+            results.append(
+                ProviderHealthResponse(
+                    provider=health.provider,
+                    available=health.available,
+                    message=health.message,
+                )
             )
-        )
+
+        except Exception:
+            logger.exception(
+                "Health check failed for provider '%s'.",
+                name,
+            )
+
+            results.append(
+                ProviderHealthResponse(
+                    provider=name,
+                    available=False,
+                    message="Provider health check failed.",
+                )
+            )
 
     return results
 
@@ -58,13 +80,27 @@ async def list_models(
 ) -> ModelResponse:
     try:
         selected_provider = registry.get(provider)
+
     except ProviderNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
 
-    models = await selected_provider.list_models()
+    try:
+        models = await selected_provider.list_models()
+
+    except (httpx.HTTPError, errors.APIError) as exc:
+        logger.warning(
+            "Could not retrieve models from provider '%s': %s",
+            provider,
+            exc,
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Provider '{provider}' is currently unavailable.",
+        ) from exc
 
     return ModelResponse(
         provider=provider.lower(),

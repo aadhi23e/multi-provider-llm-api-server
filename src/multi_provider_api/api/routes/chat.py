@@ -1,4 +1,8 @@
+import logging
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from google.genai import errors
 
 from multi_provider_api.api.dependencies import get_provider_registry
 from multi_provider_api.api.schemas.chat import (
@@ -10,6 +14,8 @@ from multi_provider_api.providers import (
     ProviderRegistry,
 )
 from multi_provider_api.services.chat import generate_chat
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -35,4 +41,16 @@ async def chat(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
+        ) from exc
+
+    except (httpx.HTTPError, errors.APIError) as exc:
+        logger.warning(
+            "Generation failed for provider '%s': %s",
+            request.provider,
+            exc,
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(f"Provider '{request.provider}' is currently unavailable."),
         ) from exc

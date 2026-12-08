@@ -1,3 +1,5 @@
+
+import logging
 from collections.abc import AsyncIterator
 
 from google import genai
@@ -12,6 +14,8 @@ from multi_provider_api.providers.base import (
     StreamChunk,
     TokenUsage,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class GeminiProvider:
@@ -41,7 +45,9 @@ class GeminiProvider:
                 )
             )
 
-        system_instruction = "\n\n".join(system_messages) if system_messages else None
+        system_instruction = (
+            "\n\n".join(system_messages) if system_messages else None
+        )
 
         return contents, system_instruction
 
@@ -52,9 +58,16 @@ class GeminiProvider:
     ) -> types.GenerateContentConfig:
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
-            temperature=request.temperature,
             max_output_tokens=request.max_tokens,
         )
+
+        # Gemini 3 and later support thinking configuration.
+        if request.model.startswith(("gemini-3", "gemini-4")):
+            config.thinking_config = types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel.LOW,
+            )
+        else:
+            config.temperature = request.temperature
 
         return config
 
@@ -85,7 +98,9 @@ class GeminiProvider:
         self,
         request: GenerationRequest,
     ) -> GenerationResponse:
-        contents, system_instruction = self._build_contents(request.messages)
+        contents, system_instruction = self._build_contents(
+            request.messages
+        )
 
         response = await self._client.aio.models.generate_content(
             model=request.model,
@@ -96,10 +111,30 @@ class GeminiProvider:
             ),
         )
 
+        # Log optional metadata without requiring it in mocked responses.
+        candidates = getattr(response, "candidates", None) or []
+
+        for index, candidate in enumerate(candidates):
+            logger.info(
+                "Gemini candidate %s: finish_reason=%s, finish_message=%s",
+                index,
+                getattr(candidate, "finish_reason", None),
+                getattr(candidate, "finish_message", None),
+            )
+
+        logger.info(
+            "Gemini prompt feedback: %s",
+            getattr(response, "prompt_feedback", None),
+        )
+
+        response_text = getattr(response, "text", None) or ""
+
+        logger.debug("Gemini response text: %r", response_text)
+
         return GenerationResponse(
             provider=self.name,
             model=request.model,
-            content=response.text or "",
+            content=response_text,
             usage=self._extract_usage(response),
         )
 
@@ -107,7 +142,9 @@ class GeminiProvider:
         self,
         request: GenerationRequest,
     ) -> AsyncIterator[StreamChunk]:
-        contents, system_instruction = self._build_contents(request.messages)
+        contents, system_instruction = self._build_contents(
+            request.messages
+        )
 
         stream = await self._client.aio.models.generate_content_stream(
             model=request.model,
@@ -119,7 +156,7 @@ class GeminiProvider:
         )
 
         async for response in stream:
-            content = response.text or ""
+            content = getattr(response, "text", None) or ""
             usage = self._extract_usage(response)
 
             if content or usage is not None:
@@ -139,6 +176,8 @@ class GeminiProvider:
             )
 
         except Exception as exc:
+            logger.warning("Gemini health check failed: %s", exc)
+
             return ProviderHealth(
                 provider=self.name,
                 available=False,
@@ -146,7 +185,9 @@ class GeminiProvider:
             )
 
     async def list_models(self) -> list[ModelInfo]:
-        pager = await self._client.aio.models.list(config={"page_size": 100})
+        pager = await self._client.aio.models.list(
+            config={"page_size": 100}
+        )
 
         models: list[ModelInfo] = []
 

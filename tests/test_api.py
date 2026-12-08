@@ -143,3 +143,35 @@ def test_chat_rejects_invalid_temperature(
     )
 
     assert response.status_code == 422
+
+
+import httpx
+
+
+class OfflineOllamaProvider(FakeProvider):
+    name = "ollama"
+
+    async def list_models(self) -> list[ModelInfo]:
+        raise httpx.ConnectError("Connection refused")
+
+
+def test_unavailable_provider_returns_503() -> None:
+    registry = ProviderRegistry()
+    registry.register(OfflineOllamaProvider())
+
+    app.dependency_overrides[get_provider_registry] = lambda: registry
+
+    try:
+        with TestClient(app) as test_client:
+            response = test_client.get(
+                "/api/v1/models",
+                params={"provider": "ollama"},
+            )
+
+        assert response.status_code == 503
+        assert response.json()["detail"] == (
+            "Provider 'ollama' is currently unavailable."
+        )
+
+    finally:
+        app.dependency_overrides.clear()
