@@ -14,6 +14,8 @@ from multi_provider_api.providers.registry import (
     ProviderRegistry,
 )
 
+from multi_provider_api.providers.ollama import OllamaProvider
+
 __all__ = [
     "GenerationRequest",
     "GenerationResponse",
@@ -26,4 +28,5 @@ __all__ = [
     "ProviderRegistry",
     "StreamChunk",
     "TokenUsage",
+    "OllamaProvider",
 ]
