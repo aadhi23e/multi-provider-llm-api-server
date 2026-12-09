@@ -1,4 +1,5 @@
 import json
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 
@@ -107,7 +108,6 @@ async def chat_stream(
                         {"content": chunk.content},
                     )
 
-                # Keep the latest usage instead of emitting every update.
                 if chunk.usage is not None:
                     latest_usage = {
                         "prompt_tokens": chunk.usage.prompt_tokens,
@@ -119,6 +119,13 @@ async def chat_stream(
                 yield format_sse("usage", latest_usage)
 
             yield format_sse("done", {"status": "completed"})
+
+        except asyncio.CancelledError:
+            logger.info(
+                "Streaming cancelled for provider '%s'",
+                provider_name,
+            )
+            raise
 
         except (httpx.HTTPError, errors.APIError) as exc:
             logger.warning(
