@@ -8,6 +8,16 @@ from multi_provider_api.providers import (
     ProviderMessage,
 )
 
+from google.genai import errors
+
+from multi_provider_api.exceptions import (
+    ProviderAuthenticationError,
+    ProviderError,
+    ProviderPermissionError,
+    ProviderRateLimitError,
+    ProviderUnavailableError,
+)
+
 
 def make_request() -> GenerationRequest:
     return GenerationRequest(
@@ -146,3 +156,54 @@ async def test_health_check_unavailable() -> None:
     assert result.provider == "gemini"
     assert result.available is False
     assert "API unavailable" in result.message
+
+
+def make_api_error(status_code: int) -> errors.APIError:
+    return errors.APIError(
+        code=status_code,
+        response_json={
+            "error": {
+                "message": "Sensitive provider details",
+            }
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "expected_exception"),
+    [
+        (401, ProviderAuthenticationError),
+        (403, ProviderPermissionError),
+        (429, ProviderRateLimitError),
+        (500, ProviderUnavailableError),
+        (503, ProviderUnavailableError),
+        (400, ProviderError),
+    ],
+)
+async def test_generate_maps_gemini_api_errors(
+    status_code: int,
+    expected_exception: type[Exception],
+) -> None:
+    provider, models = make_provider()
+
+    async def fail_generate(**kwargs):
+        raise make_api_error(status_code)
+
+    models.generate_content = fail_generate
+
+    with pytest.raises(expected_exception):
+        await provider.generate(make_request())
+
+
+@pytest.mark.asyncio
+async def test_stream_maps_gemini_api_errors() -> None:
+    provider, models = make_provider()
+
+    async def fail_stream(**kwargs):
+        raise make_api_error(429)
+
+    models.generate_content_stream = fail_stream
+
+    with pytest.raises(ProviderRateLimitError):
+        _ = [chunk async for chunk in provider.stream(make_request())]

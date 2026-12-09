@@ -14,6 +14,16 @@ from multi_provider_api.providers.base import (
     TokenUsage,
 )
 
+from google.genai import errors
+
+from multi_provider_api.exceptions import (
+    ProviderAuthenticationError,
+    ProviderError,
+    ProviderPermissionError,
+    ProviderRateLimitError,
+    ProviderUnavailableError,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -22,6 +32,30 @@ class GeminiProvider:
 
     def __init__(self, client: genai.Client) -> None:
         self._client = client
+
+    @staticmethod
+    def _handle_api_error(exc: errors.APIError) -> None:
+        status_code = getattr(exc, "code", None)
+
+        logger.warning(
+            "Gemini API request failed: status_code=%s, error_type=%s",
+            status_code,
+            type(exc).__name__,
+        )
+
+        if status_code == 401:
+            raise ProviderAuthenticationError() from exc
+
+        if status_code == 403:
+            raise ProviderPermissionError() from exc
+
+        if status_code == 429:
+            raise ProviderRateLimitError() from exc
+
+        if isinstance(status_code, int) and status_code >= 500:
+            raise ProviderUnavailableError() from exc
+
+        raise ProviderError() from exc
 
     @staticmethod
     def _build_contents(
@@ -113,14 +147,17 @@ class GeminiProvider:
     ) -> GenerationResponse:
         contents, system_instruction = self._build_contents(request.messages)
 
-        response = await self._client.aio.models.generate_content(
-            model=request.model,
-            contents=contents,
-            config=self._build_config(
-                request,
-                system_instruction,
-            ),
-        )
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=request.model,
+                contents=contents,
+                config=self._build_config(
+                    request,
+                    system_instruction,
+                ),
+            )
+        except errors.APIError as exc:
+            self._handle_api_error(exc)
 
         # Log optional metadata without requiring it in mocked responses.
         candidates = getattr(response, "candidates", None) or []
@@ -165,24 +202,28 @@ class GeminiProvider:
     ) -> AsyncIterator[StreamChunk]:
         contents, system_instruction = self._build_contents(request.messages)
 
-        stream = await self._client.aio.models.generate_content_stream(
-            model=request.model,
-            contents=contents,
-            config=self._build_config(
-                request,
-                system_instruction,
-            ),
-        )
+        try:
+            stream = await self._client.aio.models.generate_content_stream(
+                model=request.model,
+                contents=contents,
+                config=self._build_config(
+                    request,
+                    system_instruction,
+                ),
+            )
 
-        async for response in stream:
-            content = getattr(response, "text", None) or ""
-            usage = self._extract_usage(response)
+            async for response in stream:
+                content = getattr(response, "text", None) or ""
+                usage = self._extract_usage(response)
 
-            if content or usage is not None:
-                yield StreamChunk(
-                    content=content,
-                    usage=usage,
-                )
+                if content or usage is not None:
+                    yield StreamChunk(
+                        content=content,
+                        usage=usage,
+                    )
+
+        except errors.APIError as exc:
+            self._handle_api_error(exc)
 
     async def health_check(self) -> ProviderHealth:
         try:
@@ -204,21 +245,25 @@ class GeminiProvider:
             )
 
     async def list_models(self) -> list[ModelInfo]:
-        pager = await self._client.aio.models.list(config={"page_size": 100})
+        try:
+            pager = await self._client.aio.models.list(config={"page_size": 100})
 
-        models: list[ModelInfo] = []
+            models: list[ModelInfo] = []
 
-        async for model in pager:
-            if not model.name:
-                continue
+            async for model in pager:
+                if not model.name:
+                    continue
 
-            model_name = model.name.removeprefix("models/")
+                model_name = model.name.removeprefix("models/")
 
-            models.append(
-                ModelInfo(
-                    provider=self.name,
-                    name=model_name,
+                models.append(
+                    ModelInfo(
+                        provider=self.name,
+                        name=model_name,
+                    )
                 )
-            )
 
-        return models
+            return models
+
+        except errors.APIError as exc:
+            self._handle_api_error(exc)

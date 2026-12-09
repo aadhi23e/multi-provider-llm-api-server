@@ -133,6 +133,21 @@ async def chat_stream(
             )
             raise
 
+        except AppException as exc:
+            logger.warning(
+                "Streaming provider error: provider=%s, error_code=%s",
+                provider_name,
+                exc.error_code,
+            )
+
+            yield format_sse(
+                "error",
+                {
+                    "error": exc.error_code,
+                    "message": exc.message,
+                },
+            )
+
         except (httpx.HTTPError, errors.APIError) as exc:
             logger.warning(
                 "Streaming failed for provider '%s' (%s).",
