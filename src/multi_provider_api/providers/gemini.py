@@ -1,4 +1,3 @@
-
 import logging
 from collections.abc import AsyncIterator
 
@@ -45,9 +44,7 @@ class GeminiProvider:
                 )
             )
 
-        system_instruction = (
-            "\n\n".join(system_messages) if system_messages else None
-        )
+        system_instruction = "\n\n".join(system_messages) if system_messages else None
 
         return contents, system_instruction
 
@@ -79,28 +76,42 @@ class GeminiProvider:
             return None
 
         prompt_tokens = getattr(usage, "prompt_token_count", None)
-        completion_tokens = getattr(
+        candidate_tokens = getattr(
             usage,
             "candidates_token_count",
             None,
         )
+        thoughts_tokens = (
+            getattr(
+                usage,
+                "thoughts_token_count",
+                0,
+            )
+            or 0
+        )
 
-        if prompt_tokens is None or completion_tokens is None:
+        if prompt_tokens is None or candidate_tokens is None:
             return None
+
+        completion_tokens = candidate_tokens + thoughts_tokens
+
+        total_tokens = getattr(usage, "total_token_count", None)
 
         return TokenUsage(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
+            total_tokens=(
+                total_tokens
+                if total_tokens is not None
+                else prompt_tokens + completion_tokens
+            ),
         )
 
     async def generate(
         self,
         request: GenerationRequest,
     ) -> GenerationResponse:
-        contents, system_instruction = self._build_contents(
-            request.messages
-        )
+        contents, system_instruction = self._build_contents(request.messages)
 
         response = await self._client.aio.models.generate_content(
             model=request.model,
@@ -114,6 +125,16 @@ class GeminiProvider:
         # Log optional metadata without requiring it in mocked responses.
         candidates = getattr(response, "candidates", None) or []
 
+        finish_reason = (
+            getattr(candidates[0], "finish_reason", None) if candidates else None
+        )
+
+        logger.info(
+            "Gemini generation: model=%s, finish_reason=%s, usage=%s",
+            request.model,
+            finish_reason,
+            getattr(response, "usage_metadata", None),
+        )
         for index, candidate in enumerate(candidates):
             logger.info(
                 "Gemini candidate %s: finish_reason=%s, finish_message=%s",
@@ -142,9 +163,7 @@ class GeminiProvider:
         self,
         request: GenerationRequest,
     ) -> AsyncIterator[StreamChunk]:
-        contents, system_instruction = self._build_contents(
-            request.messages
-        )
+        contents, system_instruction = self._build_contents(request.messages)
 
         stream = await self._client.aio.models.generate_content_stream(
             model=request.model,
@@ -185,9 +204,7 @@ class GeminiProvider:
             )
 
     async def list_models(self) -> list[ModelInfo]:
-        pager = await self._client.aio.models.list(
-            config={"page_size": 100}
-        )
+        pager = await self._client.aio.models.list(config={"page_size": 100})
 
         models: list[ModelInfo] = []
 

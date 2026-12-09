@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+
 from multi_provider_api.api.schemas.chat import (
     ChatRequest,
     ChatResponse,
@@ -8,15 +10,14 @@ from multi_provider_api.providers import (
     GenerationRequest,
     ProviderMessage,
     ProviderRegistry,
+    StreamChunk,
 )
 
 
-async def generate_chat(
-    registry: ProviderRegistry,
+def _build_generation_request(
     request: ChatRequest,
-) -> ChatResponse:
+) -> GenerationRequest:
     provider_name = request.provider.lower()
-    provider = registry.get(provider_name)
 
     settings = get_settings()
 
@@ -30,7 +31,7 @@ async def generate_chat(
     if not model or model == "replace-with-supported-model":
         raise ValueError(f"No valid default model configured for '{provider_name}'.")
 
-    generation_request = GenerationRequest(
+    return GenerationRequest(
         model=model,
         messages=[
             ProviderMessage(
@@ -42,6 +43,16 @@ async def generate_chat(
         temperature=request.temperature,
         max_tokens=request.max_tokens,
     )
+
+
+async def generate_chat(
+    registry: ProviderRegistry,
+    request: ChatRequest,
+) -> ChatResponse:
+    provider_name = request.provider.lower()
+    provider = registry.get(provider_name)
+
+    generation_request = _build_generation_request(request)
 
     result = await provider.generate(generation_request)
 
@@ -60,3 +71,16 @@ async def generate_chat(
         content=result.content,
         usage=usage,
     )
+
+
+async def stream_chat(
+    registry: ProviderRegistry,
+    request: ChatRequest,
+) -> AsyncIterator[StreamChunk]:
+    provider_name = request.provider.lower()
+    provider = registry.get(provider_name)
+
+    generation_request = _build_generation_request(request)
+
+    async for chunk in provider.stream(generation_request):
+        yield chunk
