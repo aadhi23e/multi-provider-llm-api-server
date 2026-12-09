@@ -1,10 +1,10 @@
-import json
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from google.genai import errors
 
@@ -13,6 +13,7 @@ from multi_provider_api.api.schemas.chat import (
     ChatRequest,
     ChatResponse,
 )
+from multi_provider_api.exceptions import AppException, ProviderUnavailableError
 from multi_provider_api.providers import (
     ProviderNotFoundError,
     ProviderRegistry,
@@ -44,28 +45,27 @@ async def chat(
         return await generate_chat(registry, request)
 
     except ProviderNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
+        raise AppException(
+            message=f"Provider '{request.provider.lower()}' was not found.",
+            status_code=404,
+            error_code="provider_not_found",
         ) from exc
 
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+        raise AppException(
+            message=str(exc),
+            status_code=400,
+            error_code="invalid_request",
         ) from exc
 
     except (httpx.HTTPError, errors.APIError) as exc:
         logger.warning(
-            "Generation failed for provider '%s': %s",
+            "Generation failed for provider '%s' (%s).",
             request.provider,
-            exc,
+            type(exc).__name__,
         )
 
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(f"Provider '{request.provider}' is currently unavailable."),
-        ) from exc
+        raise ProviderUnavailableError() from exc
 
 
 @router.post("/chat/stream")
@@ -73,12 +73,13 @@ async def chat_stream(
     request: ChatRequest,
     registry: ProviderRegistry = Depends(get_provider_registry),
 ) -> StreamingResponse:
-    # Validate the provider and request before starting the response.
+    provider_name = request.provider.lower()
+
     try:
-        provider_name = request.provider.lower()
         provider = registry.get(provider_name)
 
-        # Resolve model and build the request before sending SSE headers.
+        # Resolve and validate the generation request before
+        # starting the streaming response.
         from multi_provider_api.services.chat import (
             _build_generation_request,
         )
@@ -86,15 +87,17 @@ async def chat_stream(
         generation_request = _build_generation_request(request)
 
     except ProviderNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
+        raise AppException(
+            message=f"Provider '{provider_name}' was not found.",
+            status_code=404,
+            error_code="provider_not_found",
         ) from exc
 
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+        raise AppException(
+            message=str(exc),
+            status_code=400,
+            error_code="invalid_request",
         ) from exc
 
     async def event_generator() -> AsyncIterator[str]:
@@ -118,36 +121,45 @@ async def chat_stream(
             if latest_usage is not None:
                 yield format_sse("usage", latest_usage)
 
-            yield format_sse("done", {"status": "completed"})
+            yield format_sse(
+                "done",
+                {"status": "completed"},
+            )
 
         except asyncio.CancelledError:
             logger.info(
-                "Streaming cancelled for provider '%s'",
+                "Streaming cancelled for provider '%s'.",
                 provider_name,
             )
             raise
 
         except (httpx.HTTPError, errors.APIError) as exc:
             logger.warning(
-                "Streaming failed for provider '%s': %s",
+                "Streaming failed for provider '%s' (%s).",
                 provider_name,
-                exc,
+                type(exc).__name__,
             )
 
             yield format_sse(
                 "error",
-                {"message": (f"Provider '{provider_name}' is currently unavailable.")},
+                {
+                    "error": "provider_unavailable",
+                    "message": ("The selected provider is currently unavailable."),
+                },
             )
 
         except Exception:
             logger.exception(
-                "Unexpected streaming error for provider '%s'",
+                "Unexpected streaming error for provider '%s'.",
                 provider_name,
             )
 
             yield format_sse(
                 "error",
-                {"message": "An unexpected streaming error occurred."},
+                {
+                    "error": "internal_error",
+                    "message": "An unexpected streaming error occurred.",
+                },
             )
 
     return StreamingResponse(
@@ -160,6 +172,7 @@ async def chat_stream(
     )
 
 
+# the below code is for dummy
 @router.post("/chat/stream/v2")
 async def chat_stream_v2(
     request: ChatRequest,

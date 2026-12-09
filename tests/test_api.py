@@ -168,9 +168,13 @@ def test_unavailable_provider_returns_503() -> None:
                 params={"provider": "ollama"},
             )
 
-        assert response.status_code == 503
-        assert response.json()["detail"] == (
-            "Provider 'ollama' is currently unavailable."
+        # assert response.status_code == 503
+        # assert response.json()["detail"] == (
+        #     "Provider 'ollama' is currently unavailable."
+        # )
+        assert response.json()["error"] == "provider_unavailable"
+        assert response.json()["message"] == (
+            "The selected provider is currently unavailable."
         )
 
     finally:

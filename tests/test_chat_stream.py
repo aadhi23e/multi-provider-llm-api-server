@@ -9,6 +9,8 @@ from multi_provider_api.providers import (
     StreamChunk,
     TokenUsage,
 )
+from multi_provider_api.api.exception_handlers import app_exception_handler
+from multi_provider_api.exceptions import AppException
 
 
 class FakeStreamingProvider:
@@ -37,6 +39,10 @@ def create_test_client(provider: FakeStreamingProvider) -> TestClient:
     registry.register(provider)
 
     app = FastAPI()
+    app.add_exception_handler(
+        AppException,
+        app_exception_handler,
+    )
     app.include_router(router)
     app.dependency_overrides[get_provider_registry] = lambda: registry
 
@@ -100,6 +106,10 @@ def test_chat_stream_unknown_provider_returns_404():
     registry = ProviderRegistry()
 
     app = FastAPI()
+    app.add_exception_handler(
+        AppException,
+        app_exception_handler,
+    )
     app.include_router(router)
     app.dependency_overrides[get_provider_registry] = lambda: registry
 
@@ -120,3 +130,4 @@ def test_chat_stream_unknown_provider_returns_404():
     )
 
     assert response.status_code == 404
+    assert response.json()["error"] == "provider_not_found"

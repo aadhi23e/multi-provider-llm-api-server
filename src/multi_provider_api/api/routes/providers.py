@@ -1,7 +1,8 @@
+import asyncio
 import logging
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query
 from google.genai import errors
 
 from multi_provider_api.api.dependencies import get_provider_registry
@@ -10,14 +11,14 @@ from multi_provider_api.api.schemas.provider import (
     ProviderHealthResponse,
     ProviderInfo,
 )
-from multi_provider_api.providers import (
-    ProviderNotFoundError,
-    ProviderRegistry,
-)
+from multi_provider_api.exceptions import AppException, ProviderUnavailableError
+from multi_provider_api.providers import ProviderRegistry
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+HEALTH_CHECK_TIMEOUT_SECONDS = 5.0
 
 
 @router.get(
@@ -30,6 +31,61 @@ async def list_providers(
     return [ProviderInfo(name=name) for name in registry.list_providers()]
 
 
+async def check_provider_health(
+    name: str,
+    registry: ProviderRegistry,
+) -> ProviderHealthResponse:
+    provider = registry.get(name)
+
+    try:
+        health = await asyncio.wait_for(
+            provider.health_check(),
+            timeout=HEALTH_CHECK_TIMEOUT_SECONDS,
+        )
+
+        if health.available:
+            logger.info(
+                "Provider '%s' health check successful.",
+                name,
+            )
+        else:
+            logger.warning(
+                "Provider '%s' is unavailable: %s",
+                name,
+                health.message,
+            )
+
+        return ProviderHealthResponse(
+            provider=health.provider,
+            available=health.available,
+            message=health.message,
+        )
+
+    except TimeoutError:
+        logger.warning(
+            "Health check timed out for provider '%s'.",
+            name,
+        )
+
+        return ProviderHealthResponse(
+            provider=name,
+            available=False,
+            message="Provider health check timed out.",
+        )
+
+    except Exception:
+        logger.exception(
+            "Unexpected health check failure for provider '%s'.",
+            name,
+        )
+
+        return ProviderHealthResponse(
+            provider=name,
+            available=False,
+            message="Provider health check failed.",
+        )
+
+
 @router.get(
     "/providers/health",
     response_model=list[ProviderHealthResponse],
@@ -37,37 +93,13 @@ async def list_providers(
 async def provider_health(
     registry: ProviderRegistry = Depends(get_provider_registry),
 ) -> list[ProviderHealthResponse]:
-    results = []
+    provider_names = registry.list_providers()
 
-    for name in registry.list_providers():
-        provider = registry.get(name)
-
-        try:
-            health = await provider.health_check()
-
-            results.append(
-                ProviderHealthResponse(
-                    provider=health.provider,
-                    available=health.available,
-                    message=health.message,
-                )
-            )
-
-        except Exception:
-            logger.exception(
-                "Health check failed for provider '%s'.",
-                name,
-            )
-
-            results.append(
-                ProviderHealthResponse(
-                    provider=name,
-                    available=False,
-                    message="Provider health check failed.",
-                )
-            )
-
-    return results
+    return list(
+        await asyncio.gather(
+            *(check_provider_health(name, registry) for name in provider_names)
+        )
+    )
 
 
 @router.get(
@@ -78,31 +110,36 @@ async def list_models(
     provider: str = Query(min_length=1),
     registry: ProviderRegistry = Depends(get_provider_registry),
 ) -> ModelResponse:
-    try:
-        selected_provider = registry.get(provider)
+    provider_name = provider.lower()
 
-    except ProviderNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    try:
+        selected_provider = registry.get(provider_name)
+
+    except Exception as exc:
+        from multi_provider_api.providers import ProviderNotFoundError
+
+        if isinstance(exc, ProviderNotFoundError):
+            raise AppException(
+                message=f"Provider '{provider_name}' was not found.",
+                status_code=404,
+                error_code="provider_not_found",
+            ) from exc
+
+        raise
 
     try:
         models = await selected_provider.list_models()
 
     except (httpx.HTTPError, errors.APIError) as exc:
         logger.warning(
-            "Could not retrieve models from provider '%s': %s",
-            provider,
-            exc,
+            "Model retrieval failed for provider '%s' (%s).",
+            provider_name,
+            type(exc).__name__,
         )
 
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Provider '{provider}' is currently unavailable.",
-        ) from exc
+        raise ProviderUnavailableError() from exc
 
     return ModelResponse(
-        provider=provider.lower(),
+        provider=provider_name,
         models=[model.name for model in models],
     )
