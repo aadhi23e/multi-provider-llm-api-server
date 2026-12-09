@@ -22,6 +22,7 @@ from multi_provider_api.services.chat import (
     generate_chat,
     stream_chat,
 )
+from multi_provider_api.api.schemas.errors import ERROR_RESPONSES
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,37 @@ def format_sse(event: str, data: dict) -> str:
 @router.post(
     "/chat",
     response_model=ChatResponse,
+    tags=["Chat"],
+    summary="Generate a chat completion",
+    description="""
+Generate a response from the selected LLM provider.
+
+The client selects the provider and may optionally specify
+a model. If no model is supplied, the provider's configured
+default model is used.
+
+The response contains generated text and token usage when available.
+    """,
+    responses={
+        **ERROR_RESPONSES,
+        200: {
+            "description": "Chat completion generated successfully.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "provider": "gemini",
+                        "model": "gemini-3.5-flash",
+                        "content": "An API allows software systems to communicate.",
+                        "usage": {
+                            "prompt_tokens": 10,
+                            "completion_tokens": 20,
+                            "total_tokens": 30,
+                        },
+                    }
+                }
+            },
+        },
+    },
 )
 async def chat(
     request: ChatRequest,
@@ -68,7 +100,56 @@ async def chat(
         raise ProviderUnavailableError() from exc
 
 
-@router.post("/chat/stream")
+@router.post(
+    "/chat/stream",
+    tags=["Chat"],
+    summary="Stream a chat completion",
+    description="""
+Generate a response using Server-Sent Events (SSE).
+
+Events:
+
+- `token`: A generated text fragment.
+- `usage`: Token usage information, when available.
+- `done`: Indicates successful completion.
+- `error`: Indicates a generation failure.
+
+Example token event:
+
+    event: token
+    data: {"content": "Hello"}
+
+Example usage event:
+
+    event: usage
+    data: {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+Example completion event:
+
+    event: done
+    data: {"status": "completed"}
+
+The HTTP response uses the `text/event-stream` media type.
+    """,
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "SSE stream containing token, usage, done, or error events.",
+            "content": {
+                "text/event-stream": {
+                    "schema": {
+                        "type": "string",
+                    },
+                    "example": (
+                        'event: token\\ndata: {"content": "Hello"}\\n\\n'
+                        'event: done\\ndata: {"status": "completed"}\\n\\n'
+                    ),
+                }
+            },
+        },
+        **ERROR_RESPONSES,
+    },
+)
 async def chat_stream(
     request: ChatRequest,
     registry: ProviderRegistry = Depends(get_provider_registry),
@@ -175,90 +256,6 @@ async def chat_stream(
                     "error": "internal_error",
                     "message": "An unexpected streaming error occurred.",
                 },
-            )
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
-
-# the below code is for dummy
-@router.post("/chat/stream/v2")
-async def chat_stream_v2(
-    request: ChatRequest,
-    registry: ProviderRegistry = Depends(get_provider_registry),
-) -> StreamingResponse:
-    # Validate the provider and request before starting the response.
-    try:
-        provider_name = request.provider.lower()
-        provider = registry.get(provider_name)
-
-        # Resolve model and build the request before sending SSE headers.
-        from multi_provider_api.services.chat import (
-            _build_generation_request,
-        )
-
-        generation_request = _build_generation_request(request)
-
-    except ProviderNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-
-    async def event_generator() -> AsyncIterator[str]:
-        try:
-            async for chunk in provider.stream(generation_request):
-                if chunk.content:
-                    yield format_sse(
-                        "token",
-                        {"content": chunk.content},
-                    )
-
-                if chunk.usage is not None:
-                    yield format_sse(
-                        "usage",
-                        {
-                            "prompt_tokens": chunk.usage.prompt_tokens,
-                            "completion_tokens": chunk.usage.completion_tokens,
-                            "total_tokens": chunk.usage.total_tokens,
-                        },
-                    )
-
-            yield format_sse("done", {"status": "completed"})
-
-        except (httpx.HTTPError, errors.APIError) as exc:
-            logger.warning(
-                "Streaming failed for provider '%s': %s",
-                provider_name,
-                exc,
-            )
-
-            yield format_sse(
-                "error",
-                {"message": (f"Provider '{provider_name}' is currently unavailable.")},
-            )
-
-        except Exception:
-            logger.exception(
-                "Unexpected streaming error for provider '%s'",
-                provider_name,
-            )
-
-            yield format_sse(
-                "error",
-                {"message": "An unexpected streaming error occurred."},
             )
 
     return StreamingResponse(

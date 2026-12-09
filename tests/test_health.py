@@ -14,4 +14,4 @@ def test_health_endpoint() -> None:
 
     assert data["status"] == "ok"
     assert data["application"] == "Multi-Provider LLM API Server"
-    assert data["version"] == "0.1.0"
+    assert data["version"] == "1.0.0"

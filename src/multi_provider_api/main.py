@@ -76,14 +76,51 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
-        description=(
-            "A unified API server for local and cloud "
-            "LLM inference through multiple providers."
-        ),
+        description="""
+A unified API server for local and cloud LLM inference.
+
+## Features
+
+- Unified interface for multiple LLM providers.
+- Google Gemini and Ollama integrations.
+- Synchronous-style asynchronous chat generation.
+- Server-Sent Events (SSE) streaming.
+- Provider health monitoring.
+- Model discovery.
+
+## API Base URL
+
+`/api/v1`
+
+## Architecture
+
+Clients communicate with a single API interface.
+The server delegates requests to the selected provider
+through a common provider abstraction.
+        """,
+        openapi_tags=[
+            {
+                "name": "Chat",
+                "description": "Generate AI responses and stream generated tokens.",
+            },
+            {
+                "name": "Providers",
+                "description": "Discover providers and check their availability.",
+            },
+            {
+                "name": "Models",
+                "description": "Discover models supported by a provider.",
+            },
+        ],
+        contact={
+            "name": "Project Repository",
+        },
+        license_info={
+            "name": "MIT",
+        },
         lifespan=lifespan,
     )
 
-    # Register application-wide exception handlers.
     app.add_exception_handler(
         AppException,
         app_exception_handler,

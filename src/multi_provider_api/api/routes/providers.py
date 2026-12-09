@@ -14,6 +14,9 @@ from multi_provider_api.api.schemas.provider import (
 from multi_provider_api.exceptions import AppException, ProviderUnavailableError
 from multi_provider_api.providers import ProviderRegistry
 
+from multi_provider_api.api.schemas.errors import ERROR_RESPONSES
+from multi_provider_api.providers import ProviderNotFoundError
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -24,6 +27,9 @@ HEALTH_CHECK_TIMEOUT_SECONDS = 5.0
 @router.get(
     "/providers",
     response_model=list[ProviderInfo],
+    tags=["Providers"],
+    summary="List registered providers",
+    description="Returns the LLM providers registered with this application.",
 )
 async def list_providers(
     registry: ProviderRegistry = Depends(get_provider_registry),
@@ -89,6 +95,15 @@ async def check_provider_health(
 @router.get(
     "/providers/health",
     response_model=list[ProviderHealthResponse],
+    tags=["Providers"],
+    summary="Check provider health",
+    description="""
+Checks the availability of all registered providers.
+
+Each provider is checked independently with a timeout.
+An unavailable provider does not prevent health information
+from being returned for other providers.
+    """,
 )
 async def provider_health(
     registry: ProviderRegistry = Depends(get_provider_registry),
@@ -105,6 +120,10 @@ async def provider_health(
 @router.get(
     "/models",
     response_model=ModelResponse,
+    tags=["Models"],
+    summary="List available models",
+    description="Returns the models available through the selected provider.",
+    responses=ERROR_RESPONSES,
 )
 async def list_models(
     provider: str = Query(min_length=1),
@@ -115,17 +134,12 @@ async def list_models(
     try:
         selected_provider = registry.get(provider_name)
 
-    except Exception as exc:
-        from multi_provider_api.providers import ProviderNotFoundError
-
-        if isinstance(exc, ProviderNotFoundError):
-            raise AppException(
-                message=f"Provider '{provider_name}' was not found.",
-                status_code=404,
-                error_code="provider_not_found",
-            ) from exc
-
-        raise
+    except ProviderNotFoundError as exc:
+        raise AppException(
+            message=f"Provider '{provider_name}' was not found.",
+            status_code=404,
+            error_code="provider_not_found",
+        ) from exc
 
     try:
         models = await selected_provider.list_models()

@@ -1,6 +1,6 @@
 [project]
 name = "multi-provider-llm-api-server"
-version = "0.1.0"
+version = "1.0.0"
 description = "A unified FastAPI server for local and cloud LLM inference through multiple providers."
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
